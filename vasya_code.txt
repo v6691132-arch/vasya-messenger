@@ -1,0 +1,527 @@
+
+==================== app.js ====================
+let userPhone=localStorage.getItem("v_phone")||"",username=localStorage.getItem("v_name")||"",mySid=localStorage.getItem("v_sid")||"",myUname=localStorage.getItem("v_uname")||"",myAvatar=localStorage.getItem("v_avatar")||"",tempPhone="";
+let savedContacts=JSON.parse(localStorage.getItem("v_contacts")||"[]"),onlinePhones=new Set(),usersMap={},allMsgs=[],currentChat="global",selectedMsgId=null;
+const devInfo=navigator.platform+" ("+(navigator.userAgent.includes("Mobile")?"Телефон":"ПК")+")";
+const ws=new WebSocket((location.protocol==="https:"?"wss:":"ws:")+"//"+location.host+"/ws");
+
+async function getChatKey(p1,p2){
+  const raw=await crypto.subtle.digest("SHA-256",new TextEncoder().encode([p1,p2].sort().join(":vasya_e2ee:")));
+  return crypto.subtle.importKey("raw",raw,{name:"AES-GCM"},false,["encrypt","decrypt"]);
+}
+async function e2eeEncrypt(plain,peer){
+  if(!plain||peer==="global"||!crypto.subtle)return plain;
+  const key=await getChatKey(userPhone,peer),iv=crypto.getRandomValues(new Uint8Array(12));
+  const enc=await crypto.subtle.encrypt({name:"AES-GCM",iv:iv},key,new TextEncoder().encode(plain));
+  const buf=new Uint8Array(12+enc.byteLength);buf.set(iv,0);buf.set(new Uint8Array(enc),12);
+  let bin="";for(let i=0;i<buf.length;i++)bin+=String.fromCharCode(buf[i]);
+  return "ENC:"+btoa(bin);
+}
+async function e2eeDecrypt(cipher,peer){
+  if(!cipher||typeof cipher!=="string"||!cipher.startsWith("ENC:")||!crypto.subtle)return cipher;
+  try{
+    const bin=atob(cipher.slice(4)),buf=new Uint8Array(bin.length);
+    for(let i=0;i<bin.length;i++)buf[i]=bin.charCodeAt(i);
+    const key=await getChatKey(userPhone,peer);
+    const dec=await crypto.subtle.decrypt({name:"AES-GCM",iv:buf.slice(0,12)},key,buf.slice(12));
+    return new TextDecoder().decode(dec);
+  }catch(e){return "🔒 Зашифровано";}
+}
+
+const eBox=document.getElementById("emoji-box");
+["😀","😂","🥰","😎","😭","😡","👍","👎","❤️","🔥","🎉","🙏","👌","🤝","💯","🤔","😱","🥳","😴","💩"].forEach(em=>{
+  const s=document.createElement("span");s.innerText=em;s.style.cursor="pointer";
+  s.onclick=()=>{document.getElementById("messageText").value+=em;};eBox.appendChild(s);
+});
+function toggleEmojiPicker(){eBox.style.display=eBox.style.display==="flex"?"none":"flex";}
+function sendAuthWs(){if(ws.readyState===1&&userPhone&&mySid)ws.send(JSON.stringify({type:"auth",phone:userPhone,sid:mySid}));}
+function getAvatarHtml(name,avatar,size=48,bg="#2b5278",badge=false){
+  const dot=badge?'<span style="position:absolute;bottom:2px;right:2px;width:11px;height:11px;background:#4cd964;border:2px solid #0e1621;border-radius:50%"></span>':'';
+  const inner=avatar?`<img src="${avatar}" style="width:100%;height:100%;object-fit:cover;border-radius:50%">`:(name?name[0].toUpperCase():"В");
+  return `<div class="avatar" style="width:${size}px;height:${size}px;background:${bg};position:relative;flex-shrink:0">${inner}${dot}</div>`;
+}
+function uploadAvatar(input){
+  const file=input.files[0];if(!file)return;
+  const img=new Image(),reader=new FileReader();
+  reader.onload=e=>{img.onload=async ()=>{const c=document.createElement("canvas"),s=160;c.width=s;c.height=s;const ctx=c.getContext("2d"),min=Math.min(img.width,img.height);ctx.drawImage(img,(img.width-min)/2,(img.height-min)/2,min,min,0,0,s,s);myAvatar=c.toDataURL("image/jpeg",0.75);localStorage.setItem("v_avatar",myAvatar);updateUI();await fetch("/api/update_user",{method:"POST",body:JSON.stringify({phone:userPhone,avatar:myAvatar})});};img.src=e.target.result;};
+  reader.readAsDataURL(file);input.value="";
+}
+let mediaRec=null,audioChunks=[],isRecording=false,isRecLocked=false,recStart=0,recInt=null,touchStartX=0,touchStartY=0,activeAudio=null,activePlayBtn=null;
+function fmtSec(s){s=Math.max(0,Math.round(s||0));return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");}
+
+async function beginVoiceRec(e){
+  if(isRecording)return;
+  const t=e.touches?e.touches[0]:e;touchStartX=t.clientX;touchStartY=t.clientY;
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    mediaRec=new MediaRecorder(stream);audioChunks=[];recStart=Date.now();isRecording=true;isRecLocked=false;
+    mediaRec.ondataavailable=ev=>audioChunks.push(ev.data);
+    document.getElementById("rec-overlay").style.display="flex";
+    document.getElementById("recHint").style.display="inline";
+    document.getElementById("recLockedBtns").style.display="none";
+    document.getElementById("voice-lock-badge").style.display="flex";
+    document.getElementById("recTimer").innerText="0:00";
+    recInt=setInterval(()=>{document.getElementById("recTimer").innerText=fmtSec((Date.now()-recStart)/1000);},400);
+    mediaRec.start();
+  }catch(err){alert("Нет доступа к микрофону!");}
+}
+function moveVoiceRec(e){
+  if(!isRecording||isRecLocked)return;
+  const t=e.touches?e.touches[0]:e,dx=t.clientX-touchStartX,dy=t.clientY-touchStartY;
+  if(dx<-65)cancelVoiceRec();
+  else if(dy<-55){isRecLocked=true;document.getElementById("voice-lock-badge").style.display="none";document.getElementById("recHint").style.display="none";document.getElementById("recLockedBtns").style.display="flex";}
+}
+function endVoiceTouch(){if(isRecording&&!isRecLocked)finishVoiceRec();}
+function stopRecCleanup(){clearInterval(recInt);isRecording=false;isRecLocked=false;document.getElementById("rec-overlay").style.display="none";document.getElementById("voice-lock-badge").style.display="none";if(mediaRec&&mediaRec.stream)mediaRec.stream.getTracks().forEach(tr=>tr.stop());}
+function cancelVoiceRec(){if(!mediaRec)return;mediaRec.onstop=null;try{mediaRec.stop();}catch(e){}stopRecCleanup();}
+function finishVoiceRec(){
+  if(!mediaRec)return;
+  const dur=Math.max(1,Math.round((Date.now()-recStart)/1000));
+  mediaRec.onstop=()=>{const blob=new Blob(audioChunks,{type:"audio/webm"}),r=new FileReader();r.onload=ev=>ws.send(JSON.stringify({user:username,phone:userPhone,to:currentChat,audio:ev.target.result,dur:dur,time:new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}));r.readAsDataURL(blob);};
+  try{mediaRec.stop();}catch(e){}stopRecCleanup();
+}
+const micEl=document.getElementById("micBtn");
+micEl.addEventListener("touchstart",e=>{e.preventDefault();beginVoiceRec(e);});
+micEl.addEventListener("touchmove",e=>{e.preventDefault();moveVoiceRec(e);});
+micEl.addEventListener("touchend",e=>{e.preventDefault();endVoiceTouch();});
+micEl.addEventListener("mousedown",beginVoiceRec);window.addEventListener("mousemove",moveVoiceRec);window.addEventListener("mouseup",endVoiceTouch);
+
+const playSvg='<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+const pauseSvg='<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
+function buildVoiceHtml(d){
+  const bars=[8,14,20,12,24,18,10,22,16,25,14,19,11,23,17,9,21,15,12,20,14,18,10,13];
+  const wave=bars.map((h,i)=>`<div class="voice-bar" data-idx="${i}" style="height:${h}px"></div>`).join("");
+  return `<div class="voice-box" onclick="event.stopPropagation()"><button class="voice-play" onclick="togglePlayVoice(this,'${d.id}')">${playSvg}</button><div style="flex:1"><div class="voice-wave" onclick="seekVoice(event,this)">${wave}</div><div class="voice-dur" id="vdur-${d.id}">${fmtSec(d.dur||3)}</div></div></div>`;
+}
+function togglePlayVoice(btn,id){
+  const m=allMsgs.find(x=>x.id===id);if(!m||!m.audio)return;
+  if(activeAudio&&activePlayBtn===btn){if(activeAudio.paused){activeAudio.play();btn.innerHTML=pauseSvg;}else{activeAudio.pause();btn.innerHTML=playSvg;}return;}
+  if(activeAudio){activeAudio.pause();if(activePlayBtn)activePlayBtn.innerHTML=playSvg;}
+  const au=new Audio(m.audio);activeAudio=au;activePlayBtn=btn;btn.innerHTML=pauseSvg;
+  const bars=btn.closest(".voice-box").querySelectorAll(".voice-bar"),durEl=document.getElementById("vdur-"+id);
+  au.ontimeupdate=()=>{const tot=isFinite(au.duration)?au.duration:(m.dur||3),cnt=Math.floor((tot>0?au.currentTime/tot:0)*bars.length);bars.forEach((b,i)=>b.classList.toggle("active",i<=cnt));if(durEl)durEl.innerText=fmtSec(au.currentTime)+" / "+fmtSec(tot);};
+  au.onended=()=>{btn.innerHTML=playSvg;bars.forEach(b=>b.classList.remove("active"));if(durEl)durEl.innerText=fmtSec(m.dur||au.duration);activeAudio=null;};
+  au.play();
+}
+function seekVoice(e,w){if(!activeAudio)return;const r=w.getBoundingClientRect(),p=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width));if(isFinite(activeAudio.duration))activeAudio.currentTime=p*activeAudio.duration;}
+function sendMedia(i){const f=i.files[0];if(!f)return;if(f.size>25*1024*1024){alert("Макс. 25 МБ");i.value="";return;}const isVid=f.type.startsWith("video/"),r=new FileReader();r.onload=e=>{const p={user:username,phone:userPhone,to:currentChat,time:new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})};if(isVid)p.video=e.target.result;else p.img=e.target.result;ws.send(JSON.stringify(p));};r.readAsDataURL(f);i.value="";}
+
+let pc=null,localStream=null,callPeer=null,pendingOffer=null,callIsVideo=false,callTimer=null,callSec=0;
+const rtcCfg={iceServers:[{urls:"stun:https://google.com"}]};
+function showCallUI(peer,st,inc=false,vid=false){callPeer=peer;callIsVideo=vid;const u=usersMap[peer]||{name:peer};document.getElementById("callPeerName").innerText=u.name;document.getElementById("callAvatar").innerText=u.name[0].toUpperCase();document.getElementById("callStatus").innerText=st;document.getElementById("acceptCallBtn").style.display=inc?"block":"none";document.getElementById("remoteVideo").style.display=vid?"block":"none";document.getElementById("localVideo").style.display=vid?"block":"none";document.getElementById("call-screen").style.display="flex";}
+function startCallTimer(){callSec=0;clearInterval(callTimer);callTimer=setInterval(()=>{callSec++;document.getElementById("callStatus").innerText=fmtSec(callSec);},1000);}
+async function setupPC(target,vid){pc=new RTCPeerConnection(rtcCfg);localStream=await navigator.mediaDevices.getUserMedia({audio:true,video:vid});if(vid)document.getElementById("localVideo").srcObject=localStream;localStream.getTracks().forEach(t=>pc.addTrack(t,localStream));pc.ontrack=e=>{if(vid)document.getElementById("remoteVideo").srcObject=e.streams[0];else document.getElementById("remoteAudio").srcObject=e.streams[0];};pc.onicecandidate=e=>{if(e.candidate)ws.send(JSON.stringify({type:"call_ice",from:userPhone,to:target,candidate:e.candidate}));};}
+async function startCall(target,vid=false){if(!target||target==="global")return;try{showCallUI(target,vid?"Видеозвонок...":"Вызов...",false,vid);await setupPC(target,vid);const offer=await pc.createOffer();await pc.setLocalDescription(offer);ws.send(JSON.stringify({type:"call_offer",from:userPhone,to:target,offer:offer,video:vid}));}catch(e){alert("Нет доступа к камере/микрофону");endCall(false);}}
+async function acceptCall(){if(!pendingOffer||!callPeer)return;try{document.getElementById("acceptCallBtn").style.display="none";document.getElementById("callStatus").innerText="Соединение...";await setupPC(callPeer,callIsVideo);await pc.setRemoteDescription(new RTCSessionDescription(pendingOffer));const ans=await pc.createAnswer();await pc.setLocalDescription(ans);ws.send(JSON.stringify({type:"call_answer",from:userPhone,to:callPeer,answer:ans}));pendingOffer=null;startCallTimer();}catch(e){endCall(true);}}
+function endCall(notify){if(notify&&callPeer)ws.send(JSON.stringify({type:"call_end",from:userPhone,to:callPeer}));clearInterval(callTimer);if(pc){pc.close();pc=null;}if(localStream){localStream.getTracks().forEach(t=>t.stop());localStream=null;}document.getElementById("remoteVideo").srcObject=null;document.getElementById("localVideo").srcObject=null;document.getElementById("call-screen").style.display="none";callPeer=null;pendingOffer=null;}
+function callFromTab(){if(!savedContacts.length){alert("Сначала добавьте друга через +");return;}const pick=prompt("Кому позвонить:\n\n"+savedContacts.map((c,i)=>`${i+1}. ${c.name}`).join("\n"));const c=savedContacts[parseInt(pick)-1];if(c)startCall(c.phone,false);}
+if(userPhone&&username){document.getElementById("auth-screen").style.display="none";updateUI();loadSessions();}
+async function loadSessions(){if(!userPhone)return;const r=await fetch("/api/profile?phone="+encodeURIComponent(userPhone)+"&sid="+encodeURIComponent(mySid));const d=await r.json();if(d.kicked){alert("Сеанс завершён!");localStorage.clear();location.reload();return;}if(d.ok){username=d.name;localStorage.setItem("v_name",username);myUname=d.username||"";localStorage.setItem("v_uname",myUname);if(d.avatar!==undefined){myAvatar=d.avatar;localStorage.setItem("v_avatar",myAvatar);}updateUI();const list=d.sessions||[];document.getElementById("sessionsBadge").innerText=list.length+" ›";const cur=list.find(s=>s.id===mySid)||{device:devInfo,time:"Сейчас",id:mySid,online:true};document.getElementById("currentSessionBox").innerHTML=`<div style="font-weight:bold;font-size:15px">${cur.device}</div><div style="font-size:12px;margin-top:4px"><span style="color:#4cd964;font-weight:bold">В сети</span> • Текущий сеанс</div>`;const others=list.filter(s=>s.id!==mySid).reverse(),oBox=document.getElementById("otherSessionsBox");oBox.innerHTML=others.length?others.map(s=>`<div class="settings-row"><div><div style="font-weight:bold;font-size:14px">${s.device}</div><div style="font-size:12px;margin-top:3px">${s.online?'<span style="color:#4cd964;font-weight:bold">В сети</span>':`<span style="color:#8b9bb4">Не в сети (был ${s.last_seen||s.time})</span>`}</div></div><button onclick="stopSession('${s.id}')" style="background:#ff595a;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-size:12px;font-weight:bold">Завершить</button></div>`).join(""):`<div style="padding:15px;font-size:13px;color:#8b9bb4;text-align:center">Других активных сеансов нет</div>`;}}
+async function stopSession(id){if(confirm("Остановить сеанс?")){await fetch("/api/kill_session",{method:"POST",body:JSON.stringify({phone:userPhone,target_sid:id})});loadSessions();}}
+function openSessionsView(){document.getElementById("tab-settings").classList.remove("active");document.getElementById("bottom-nav").style.display="none";document.getElementById("addBtn").style.display="none";document.getElementById("sessions-view").style.display="flex";document.getElementById("backBtn").style.display="block";document.getElementById("headerTitle").innerText="Активные сеансы";loadSessions();}
+function closeSubViews(){document.getElementById("chat-room").style.display="none";document.getElementById("sessions-view").style.display="none";document.getElementById("callAudioBtn").style.display="none";document.getElementById("callVideoBtn").style.display="none";eBox.style.display="none";document.getElementById("bottom-nav").style.display="flex";document.getElementById("addBtn").style.display="flex";document.getElementById("backBtn").style.display="none";}
+function closeChatRoom(){const s=document.getElementById("sessions-view").style.display==="flex";closeSubViews();document.getElementById(s?"tab-settings":"tab-chats").classList.add("active");document.getElementById("headerTitle").innerText=s?"Настройки":"Вася";}
+async function requestCode(){tempPhone=document.getElementById("phoneInput").value.trim();const r=await fetch("/api/send_code",{method:"POST",body:JSON.stringify({phone:tempPhone})});const d=await r.json();if(d.ok){document.getElementById("step-phone").style.display="none";document.getElementById("step-code").style.display="block";alert("Код отправлен! Посмотрите его в Termux.");}else alert(d.error);}
+async function submitCode(){const r=await fetch("/api/verify_code",{method:"POST",body:JSON.stringify({phone:tempPhone,code:document.getElementById("codeInput").value.trim(),device:devInfo})});const d=await r.json();if(d.ok){if(d.is_new){document.getElementById("step-code").style.display="none";document.getElementById("step-profile").style.display="block";}else{userPhone=tempPhone;username=d.name;mySid=d.session_id;myUname=d.username||"";myAvatar=d.avatar||"";localStorage.setItem("v_phone",userPhone);localStorage.setItem("v_name",username);localStorage.setItem("v_sid",mySid);localStorage.setItem("v_uname",myUname);localStorage.setItem("v_avatar",myAvatar);document.getElementById("auth-screen").style.display="none";updateUI();sendAuthWs();loadSessions();}}else alert(d.error);}
+async function finishSetup(){userPhone=tempPhone;username=document.getElementById("nameInput").value.trim()||("Пользователь "+tempPhone.slice(-4));const r=await fetch("/api/register",{method:"POST",body:JSON.stringify({phone:userPhone,name:username,device:devInfo})});const d=await r.json();mySid=d.session_id;myUname=d.username||"";myAvatar="";localStorage.setItem("v_phone",userPhone);localStorage.setItem("v_name",username);localStorage.setItem("v_sid",mySid);localStorage.setItem("v_uname",myUname);document.getElementById("auth-screen").style.display="none";updateUI();sendAuthWs();loadSessions();}
+function updateUI(){document.getElementById("profileName").innerText=username;document.getElementById("profilePhone").innerText=userPhone;const av=document.getElementById("profileAvatar");av.innerHTML=myAvatar?`<img src="${myAvatar}" style="width:100%;height:100%;object-fit:cover;border-radius:50%">`:username[0].toUpperCase();document.getElementById("profileUname").innerText=myUname?"@"+myUname+" ›":"указать ›";}
+function switchTab(t,b){closeSubViews();document.querySelectorAll(".tab-view").forEach(e=>e.classList.remove("active"));document.querySelectorAll(".nav-btn").forEach(e=>e.classList.remove("active"));document.getElementById("tab-"+t).classList.add("active");b.classList.add("active");document.getElementById("headerTitle").innerText={chats:"Вася",calls:"Звонки",settings:"Настройки"}[t];if(t==="settings")loadSessions();}
+function openChatRoom(target="global",title="Общий чат Васи"){currentChat=target;document.getElementById("tab-chats").classList.remove("active");document.getElementById("bottom-nav").style.display="none";document.getElementById("addBtn").style.display="none";document.getElementById("chat-room").style.display="flex";document.getElementById("backBtn").style.display="block";const isDm=target!=="global";document.getElementById("callAudioBtn").style.display=isDm?"flex":"none";document.getElementById("callVideoBtn").style.display=isDm?"flex":"none";document.getElementById("headerTitle").innerText=title;renderMessages();}
+function openMsgMenu(id){const m=allMsgs.find(x=>x.id===id);if(!m)return;selectedMsgId=id;const isMine=m.phone===userPhone;document.getElementById("msgEditBtn").style.display=(isMine&&m.text)?"flex":"none";document.getElementById("msgDelBtn").style.display=isMine?"flex":"none";document.getElementById("msg-modal").style.display="flex";}
+function closeMsgMenu(){document.getElementById("msg-modal").style.display="none";selectedMsgId=null;}
+function sendReaction(em){if(selectedMsgId)ws.send(JSON.stringify({type:"react",id:selectedMsgId,emoji:em,phone:userPhone}));closeMsgMenu();}
+async function editSelectedMsg(){const m=allMsgs.find(x=>x.id===selectedMsgId);closeMsgMenu();if(!m)return;const t=prompt("Изменить сообщение:",m.text);if(t&&t.trim()&&t.trim()!==m.text){const enc=await e2eeEncrypt(t.trim(),m.to||"global");ws.send(JSON.stringify({type:"edit",id:m.id,phone:userPhone,text:enc}));}}
+function deleteSelectedMsg(){const id=selectedMsgId;closeMsgMenu();if(id&&confirm("Удалить сообщение у всех?"))ws.send(JSON.stringify({type:"delete",id:id,phone:userPhone}));}
+function renderMessages(){const box=document.getElementById("messages");box.innerHTML="";if(currentChat!=="global"){const info=document.createElement("div");info.style.cssText="align-self:center;background:rgba(255,213,79,0.14);border:1px solid rgba(255,213,79,0.35);color:#ffe082;font-size:12px;padding:7px 14px;border-radius:10px;text-align:center;margin:4px auto 8px;max-width:88%";info.innerText="Приложение использует сквозное шифрование";box.appendChild(info);}allMsgs.filter(d=>{const to=d.to||"global";if(currentChat==="global")return to==="global";return(d.phone===userPhone&&to===currentChat)||(d.phone===currentChat&&to===userPhone);}).forEach(d=>{const isMine=d.phone===userPhone,uInfo=usersMap[d.phone]||{name:d.user,avatar:""},rObj=d.reactions||{};const rHtml=Object.keys(rObj).length?`<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:5px">${Object.entries(rObj).map(([em,arr])=>`<span onclick="event.stopPropagation();ws.send(JSON.stringify({type:'react',id:'${d.id}',emoji:'${em}',phone:userPhone}))" style="background:rgba(255,255,255,0.12);padding:2px 6px;border-radius:10px;font-size:12px">${em} ${arr.length}</span>`).join("")}</div>`:"";const row=document.createElement("div");row.style.cssText=`display:flex;align-items:flex-end;gap:8px;justify-content:${isMine?"flex-end":"flex-start"}`;if(!isMine&&currentChat==="global")row.innerHTML=getAvatarHtml(uInfo.name,uInfo.avatar,30,"#3a6d9c",false);const b=document.createElement("div");b.className="msg"+(isMine?" mine":"");b.onclick=()=>openMsgMenu(d.id);let bodyHtml=d.img?`<img src="${d.img}">`:d.video?`<video src="${d.video}" controls style="max-width:100%;border-radius:8px;margin-top:4px"></video>`:d.audio?buildVoiceHtml(d):`<div>${d.text}</div>`;b.innerHTML=`${(!isMine&&currentChat==="global")?`<div class="sender">${uInfo.name}</div>`:""}${bodyHtml}${rHtml}<div class="time">${d.edited?"изм. ":""}${d.time||""}</div>`;row.appendChild(b);box.appendChild(row);});box.scrollTop=box.scrollHeight;}
+async function editName(){const n=prompt("Новое имя:",username);if(n&&n.trim()){username=n.trim();localStorage.setItem("v_name",username);updateUI();await fetch("/api/update_user",{method:"POST",body:JSON.stringify({phone:userPhone,name:username})});}}
+async function editUsername(){const u=prompt("Username (без @):",myUname);if(u!==null){myUname=u.trim().replace(/^@+/,"").toLowerCase();localStorage.setItem("v_uname",myUname);updateUI();await fetch("/api/update_user",{method:"POST",body:JSON.stringify({phone:userPhone,username:myUname})});}}
+async function logout(){if(confirm("Выйти?")){if(mySid)await fetch("/api/kill_session",{method:"POST",body:JSON.stringify({phone:userPhone,target_sid:mySid})});localStorage.clear();location.reload();}}
+function toggleAddMenu(){const m=document.getElementById("add-modal");m.style.display=m.style.display==="flex"?"none":"flex";}
+function renderContacts(){const tab=document.getElementById("tab-chats");document.querySelectorAll(".friend-item").forEach(e=>e.remove());savedContacts.forEach(c=>{const u=usersMap[c.phone]||c,on=onlinePhones.has(c.phone);const lastDm=allMsgs.filter(m=>(m.phone===userPhone&&m.to===c.phone)||(m.phone===c.phone&&m.to===userPhone)).slice(-1)[0];const preview=lastDm?(lastDm.img?"Фото":lastDm.video?"Видео":lastDm.audio?"Голосовое":lastDm.text):c.phone;const div=document.createElement("div");div.className="chat-item friend-item";div.onclick=()=>openChatRoom(c.phone,u.name);div.innerHTML=`${getAvatarHtml(u.name,u.avatar,48,"#3a6d9c",on)}<div style="flex:1"><div style="display:flex;justify-content:space-between"><span style="font-weight:bold">${u.name} ${u.username?"<span style='color:#6ab2f2;font-size:12px'>@"+u.username+"</span>":""}</span><span style="font-size:12px;color:${on?'#4cd964':'#8b9bb4'}">${on?'В сети':'Не в сети'}</span></div><div style="font-size:13px;color:#8b9bb4">${preview}</div></div>`;tab.appendChild(div);});}
+function saveContact(u,silent=false){if(!u||u.phone===userPhone)return;const idx=savedContacts.findIndex(c=>c.phone===u.phone);if(idx===-1)savedContacts.push(u);else savedContacts[idx]=Object.assign(savedContacts[idx],u);localStorage.setItem("v_contacts",JSON.stringify(savedContacts));renderContacts();if(!silent)alert("Контакт "+u.name+" добавлен!");}
+async function addByPhone(){toggleAddMenu();const p=prompt("Номер телефона друга:");if(!p)return;const r=await fetch("/api/search?mode=phone&q="+encodeURIComponent(p.trim()));const d=await r.json();if(d.ok)saveContact(d.user);else alert(d.error);}
+async function addByUsername(){toggleAddMenu();const u=prompt("Username друга:");if(!u)return;const r=await fetch("/api/search?mode=username&q="+encodeURIComponent(u.trim()));const d=await r.json();if(d.ok)saveContact(d.user);else alert(d.error);}
+function inviteContact(){toggleAddMenu();const m="Привет! Заходи в мой мессенджер Вася: "+location.origin;if(navigator.share)navigator.share({title:"Вася",text:m,url:location.origin}).catch(()=>{});else{navigator.clipboard?.writeText(m);alert("Скопировано:\n"+m);}}
+async function fromContacts(){toggleAddMenu();const r=await fetch("/api/search?mode=all");const d=await r.json();const o=(d.users||[]).filter(u=>u.phone!==userPhone);if(!o.length){alert("Пока никто не зарегистрировался.");return;}const pick=prompt("Пользователи Васи (введите номер):\n\n"+o.map((u,i)=>`${i+1}. ${u.name} (${u.phone})`).join("\n"));const idx=parseInt(pick)-1;if(o[idx])saveContact(o[idx]);}
+ws.onopen=()=>{allMsgs=[];sendAuthWs();loadSessions();};
+ws.onmessage=async e=>{const d=JSON.parse(e.data);if(d.type==="call_offer"){pendingOffer=d.offer;showCallUI(d.from,d.video?"Входящий видеозвонок...":"Входящий звонок...",true,!!d.video);return;}if(d.type==="call_answer"&&pc){await pc.setRemoteDescription(new RTCSessionDescription(d.answer));startCallTimer();return;}if(d.type==="call_ice"&&pc){try{await pc.addIceCandidate(new RTCIceCandidate(d.candidate));}catch(err){}return;}if(d.type==="call_end"){endCall(false);return;}if(d.type==="kick"&&d.phone===userPhone&&d.sid===mySid){alert("Сеанс завершён!");localStorage.clear();location.reload();return;}if(d.type==="users_sync"){usersMap=d.users||{};if(usersMap[userPhone]){myAvatar=usersMap[userPhone].avatar||"";updateUI();}renderContacts();renderMessages();return;}if(d.type==="user_updated"){usersMap[d.phone]={name:d.name,username:d.username,avatar:d.avatar};if(d.phone===userPhone){username=d.name;myUname=d.username;myAvatar=d.avatar;updateUI();}renderContacts();renderMessages();return;}if(d.type==="presence"){onlinePhones=new Set(d.online_phones||[]);renderContacts();if(document.getElementById("sessions-view").style.display==="flex"||document.getElementById("tab-settings").classList.contains("active"))loadSessions();return;}if(d.type==="edit"){const m=allMsgs.find(x=>x.id===d.id);if(m){const peer=m.phone===userPhone?m.to:m.phone;m.text=await e2eeDecrypt(d.text,peer);m.edited=true;}renderMessages();renderContacts();return;}if(d.type==="delete"){allMsgs=allMsgs.filter(x=>x.id!==d.id);renderMessages();renderContacts();return;}if(d.type==="react_update"){const m=allMsgs.find(x=>x.id===d.id);if(m)m.reactions=d.reactions;renderMessages();return;}if(d.type==="clear"){if(d.chat==="global")allMsgs=allMsgs.filter(m=>(m.to||"global")!=="global");else allMsgs=allMsgs.filter(m=>!((m.phone===userPhone&&m.to===d.chat)||(m.phone===d.chat&&m.to===userPhone)||(m.phone===d.by&&m.to===userPhone)));renderMessages();renderContacts();return;}const to=d.to||"global";if(to!=="global"&&d.text){const peer=d.phone===userPhone?to:d.phone;d.text=await e2eeDecrypt(d.text,peer);}allMsgs.push(d);if(to==="global"){const uName=(usersMap[d.phone]?.name)||d.user;document.getElementById("lastMsgPreview").innerText=uName+": "+(d.img?"Фото":d.video?"Видео":d.audio?"Голосовое":d.text);if(currentChat==="global")renderMessages();}else{const otherPhone=d.phone===userPhone?to:d.phone;const uInfo=usersMap[otherPhone]||{phone:otherPhone,name:d.phone===userPhone?otherPhone:d.user,username:"",avatar:""};saveContact(Object.assign({phone:otherPhone},uInfo),true);if(otherPhone===currentChat)renderMessages();}};
+
+function toggleSendMic(){
+  const hasText = document.getElementById("messageText").value.trim().length > 0;
+  document.getElementById("micBtn").style.display = hasText ? "none" : "flex";
+  document.getElementById("sendBtn").style.display = hasText ? "flex" : "none";
+}
+
+async function sendMessage(){const i=document.getElementById("messageText");if(i.value.trim()){const raw=i.value;i.value="";toggleSendMic();const enc=await e2eeEncrypt(raw,currentChat);ws.send(JSON.stringify({user:username,phone:userPhone,to:currentChat,text:enc,time:new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}));}}
+function clearChat(){if(confirm("Очистить текущий чат?"))ws.send(JSON.stringify({type:"clear",chat:currentChat,phone:userPhone}));}
+document.getElementById("messageText").addEventListener("keypress",e=>{if(e.key==="Enter")sendMessage();});
+renderContacts();
+
+==================== index.html ====================
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Вася</title>
+<style>
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { width: 100%; max-width: 100vw; font-family: -apple-system, sans-serif; background: #0e1621; color: #fff; margin: 0; display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+#auth-screen { position: fixed; inset: 0; background: #0e1621; z-index: 100; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 25px; text-align: center; }
+.logo-circle { width: 80px; height: 80px; background: #5288c1; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 36px; font-weight: bold; margin-bottom: 18px; }
+.auth-input { width: 100%; max-width: 320px; background: #17212b; border: 1px solid #2b3b4e; color: #fff; padding: 14px; border-radius: 12px; font-size: 16px; margin-bottom: 14px; outline: none; text-align: center; }
+.auth-btn { width: 100%; max-width: 320px; background: #5288c1; color: #fff; border: none; padding: 14px; border-radius: 12px; font-size: 16px; font-weight: bold; cursor: pointer; }
+#header { background: #17212b; padding: 12px 15px; border-bottom: 1px solid #0b121b; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
+.back-btn { background: none; border: none; color: #6ab2f2; font-size: 22px; display: none; cursor: pointer; }
+.tab-view { flex: 1; overflow-y: auto; display: none; flex-direction: column; }
+.tab-view.active { display: flex; }
+.chat-item { display: flex; align-items: center; gap: 12px; padding: 12px 15px; border-bottom: 1px solid #141e29; cursor: pointer; }
+.avatar { width: 48px; height: 48px; border-radius: 50%; background: #2b5278; display: flex; align-items: center; justify-content: center; font-size: 20px; font-weight: bold; flex-shrink: 0; }
+#chat-room { flex: 1; display: none; flex-direction: column; overflow: hidden; width: 100%; }
+#messages { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.msg { background: #182533; padding: 8px 12px; border-radius: 14px; max-width: 80%; word-wrap: break-word; align-self: flex-start; }
+.msg.mine { background: #2b5278; align-self: flex-end; }
+.sender { font-size: 12px; color: #6ab2f2; margin-bottom: 3px; font-weight: bold; }
+.msg img { max-width: 100%; border-radius: 8px; margin-top: 4px; display: block; }
+.time { font-size: 10px; color: #8b9bb4; text-align: right; margin-top: 3px; line-height: 1; }
+.voice-box { display: flex; align-items: center; gap: 10px; width: 195px; }
+.voice-play { width: 34px; height: 34px; border-radius: 50%; background: #5288c1; color: #fff; border: none; display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; padding: 0; }
+.msg.mine .voice-play { background: #fff; color: #2b5278; }
+.voice-wave { display: flex; align-items: center; gap: 2px; height: 22px; flex: 1; cursor: pointer; }
+.voice-bar { width: 3px; background: rgba(255,255,255,0.35); border-radius: 2px; }
+.voice-bar.active { background: #fff; }
+.voice-dur { font-size: 11px; color: #8b9bb4; margin-top: 2px; line-height: 1; }
+.msg.mine .voice-dur { color: #a3c6e8; }
+#input-area { background: #17212b; padding: 6px 8px; display: flex; gap: 6px; align-items: center; border-top: 1px solid #0b121b; position: relative; flex-shrink: 0; }
+.tg-pill { flex: 1; background: #242f3d; border-radius: 22px; display: flex; align-items: center; padding: 2px 6px; min-width: 0; }
+.tg-pill input { flex: 1; background: none; border: none; color: #fff; padding: 9px 6px; font-size: 15px; outline: none; min-width: 0; }
+.tg-icon-btn { background: none; border: none; color: #8b9bb4; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; padding: 0; font-size: 20px; }
+.tg-main-btn { width: 42px; height: 42px; border-radius: 50%; background: #5288c1; color: #fff; border: none; display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; padding: 0; }
+.settings-card { background: #17212b; margin: 15px; border-radius: 14px; }
+.settings-row { padding: 14px 16px; border-bottom: 1px solid #0e1621; display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
+#bottom-nav { background: #17212b; border-top: 1px solid #0b121b; display: flex; height: 58px; flex-shrink: 0; }
+.nav-btn { flex: 1; background: none; border: none; color: #8b9bb4; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11px; gap: 3px; cursor: pointer; }
+.nav-btn.active { color: #6ab2f2; font-weight: bold; }
+</style>
+</head>
+<body>
+<div id="auth-screen">
+  <div class="logo-circle">В</div>
+  <h2 style="margin:0 0 8px">Вася</h2>
+  <p style="color:#8b9bb4;font-size:14px;margin:0 0 20px">Вход по номеру телефона</p>
+  <div id="step-phone" style="width:100%"><input type="tel" id="phoneInput" class="auth-input" placeholder="+7 (999) 000-00-00"><br><button class="auth-btn" onclick="requestCode()">Получить код</button></div>
+  <div id="step-code" style="width:100%;display:none"><input type="number" id="codeInput" class="auth-input" placeholder="Код из 5 цифр"><br><button class="auth-btn" onclick="submitCode()">Подтвердить</button></div>
+  <div id="step-profile" style="width:100%;display:none"><input type="text" id="nameInput" class="auth-input" placeholder="Ваше имя"><br><button class="auth-btn" onclick="finishSetup()">Войти в Вася</button></div>
+</div>
+<div id="header">
+  <div style="display:flex;align-items:center;gap:10px"><button class="back-btn" id="backBtn" onclick="closeChatRoom()">←</button><div style="font-weight:bold;font-size:18px" id="headerTitle">Вася</div></div>
+  <div style="display:flex;gap:8px;align-items:center">
+    <button id="callAudioBtn" onclick="startCall(currentChat,false)" style="display:none;background:none;border:none;color:#6ab2f2;width:36px;height:36px;cursor:pointer;align-items:center;justify-content:center;padding:0"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
+    <button id="callVideoBtn" onclick="startCall(currentChat,true)" style="display:none;background:none;border:none;color:#6ab2f2;width:36px;height:36px;cursor:pointer;align-items:center;justify-content:center;padding:0"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg></button>
+    <button id="addBtn" onclick="toggleAddMenu()" style="background:#5288c1;color:#fff;border:none;width:34px;height:34px;border-radius:50%;font-size:22px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center">+</button>
+  </div>
+</div>
+<div id="tab-chats" class="tab-view active">
+  <div class="chat-item" onclick="openChatRoom()"><div class="avatar">В</div><div style="flex:1"><div style="font-weight:bold">Общий чат Васи</div><div style="font-size:13px;color:#8b9bb4" id="lastMsgPreview">Нажмите, чтобы открыть...</div></div></div>
+</div>
+<div id="chat-room">
+  <div id="messages"></div>
+  <div id="emoji-box" style="display:none;background:#17212b;padding:10px;border-top:1px solid #0b121b;flex-wrap:wrap;gap:8px;justify-content:center;font-size:24px"></div>
+  <div id="voice-lock-badge" style="display:none;position:fixed;right:12px;bottom:66px;background:#17212b;border:1px solid #2b3b4e;width:40px;height:54px;border-radius:20px;flex-direction:column;align-items:center;justify-content:center;z-index:85;box-shadow:0 4px 12px rgba(0,0,0,0.4)"><span style="font-size:16px">🔒</span><span style="font-size:10px;color:#6ab2f2">▲</span></div>
+  <div id="input-area">
+    <div id="rec-overlay" style="display:none;position:absolute;inset:0;background:#17212b;z-index:10;align-items:center;justify-content:space-between;padding:0 12px">
+      <div style="display:flex;align-items:center;gap:8px"><span style="width:10px;height:10px;background:#ff595a;border-radius:50%;display:inline-block"></span><span id="recTimer" style="font-weight:bold;font-size:15px">0:00</span></div>
+      <span id="recHint" style="font-size:12px;color:#8b9bb4">‹ Влево — отмена | Вверх — 🔒</span>
+      <div id="recLockedBtns" style="display:none;gap:12px;align-items:center"><button onclick="cancelVoiceRec()" style="background:none;border:none;color:#ff595a;font-weight:bold;font-size:14px;cursor:pointer">Отмена</button><button onclick="finishVoiceRec()" class="tg-main-btn"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button></div>
+    </div>
+    <input type="file" id="imgInput" accept="image/*,video/*" style="display:none" onchange="sendMedia(this)">
+    <div class="tg-pill">
+      <button class="tg-icon-btn" onclick="toggleEmojiPicker()">😊</button>
+      <input type="text" id="messageText" placeholder="Сообщение" oninput="toggleSendMic()">
+      <button class="tg-icon-btn" onclick="document.getElementById('imgInput').click()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+    </div>
+    <button id="micBtn" class="tg-main-btn" style="touch-action:none;user-select:none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg></button>
+    <button id="sendBtn" class="tg-main-btn" style="display:none" onclick="sendMessage()"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button>
+  </div>
+</div>
+<div id="tab-calls" class="tab-view">
+  <div style="margin:auto;text-align:center;color:#8b9bb4"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#5288c1" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg><p>Звонков пока нет</p><button class="auth-btn" style="width:200px" onclick="callFromTab()">Позвонить</button></div>
+</div>
+<div id="tab-settings" class="tab-view">
+  <div class="settings-card" style="padding:18px;display:flex;align-items:center;gap:15px"><input type="file" id="avatarInput" accept="image/*" style="display:none" onchange="uploadAvatar(this)"><div class="avatar" id="profileAvatar" onclick="document.getElementById('avatarInput').click()" style="cursor:pointer;overflow:hidden;position:relative">Б</div><div><div style="font-weight:bold;font-size:18px" id="profileName">Богдан</div><div style="color:#8b9bb4;font-size:14px" id="profilePhone">+7</div></div></div>
+  <div class="settings-card">
+    <div class="settings-row" onclick="editName()"><span>Изменить имя</span><span style="color:#6ab2f2">›</span></div>
+    <div class="settings-row" onclick="editUsername()"><span>Username</span><span style="color:#6ab2f2" id="profileUname">указать ›</span></div>
+    <div class="settings-row" onclick="openSessionsView()"><span>Активные сеансы</span><span style="color:#6ab2f2" id="sessionsBadge">›</span></div>
+    <div class="settings-row" onclick="clearChat()"><span>Очистить чат</span><span style="color:#ff595a;font-size:13px">Очистить</span></div>
+    <div class="settings-row" onclick="logout()" style="border:none"><span style="color:#ff595a;font-weight:bold">Выйти</span></div>
+  </div>
+</div>
+<div id="sessions-view" style="flex:1;display:none;flex-direction:column;overflow-y:auto;padding-bottom:20px">
+  <div style="padding:15px 15px 5px;font-size:13px;color:#6ab2f2;font-weight:bold">ТЕКУЩИЙ СЕАНС</div>
+  <div class="settings-card" id="currentSessionBox" style="padding:15px"></div>
+  <div style="padding:15px 15px 5px;font-size:13px;color:#8b9bb4;font-weight:bold">ДРУГИЕ УСТРОЙСТВА</div>
+  <div class="settings-card" id="otherSessionsBox"></div>
+</div>
+<div id="add-modal" onclick="if(event.target===this)toggleAddMenu()" style="position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:90;display:none;align-items:flex-end;justify-content:center">
+  <div style="background:#17212b;width:100%;max-width:480px;border-radius:18px 18px 0 0;padding:15px 0 25px;border-top:1px solid #2b3b4e">
+    <div style="padding:0 18px 10px;font-weight:bold;font-size:16px">Добавить контакт</div>
+    <div class="settings-row" onclick="addByPhone()"><span>По номеру телефона</span><span style="color:#6ab2f2">›</span></div>
+    <div class="settings-row" onclick="addByUsername()"><span>По username</span><span style="color:#6ab2f2">›</span></div>
+    <div class="settings-row" onclick="inviteContact()"><span>Пригласить контакт</span><span style="color:#6ab2f2">›</span></div>
+    <div class="settings-row" onclick="fromContacts()" style="border:none"><span>Из контактов</span><span style="color:#6ab2f2">›</span></div>
+  </div>
+</div>
+<div id="msg-modal" onclick="if(event.target===this)closeMsgMenu()" style="position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:95;display:none;align-items:flex-end;justify-content:center">
+  <div style="background:#17212b;width:100%;max-width:480px;border-radius:18px 18px 0 0;padding:15px 0 25px;border-top:1px solid #2b3b4e">
+    <div style="display:flex;justify-content:space-around;padding:5px 15px 15px;border-bottom:1px solid #0e1621;font-size:26px"><span onclick="sendReaction('👍')">👍</span><span onclick="sendReaction('❤️')">❤️</span><span onclick="sendReaction('😂')">😂</span><span onclick="sendReaction('🔥')">🔥</span><span onclick="sendReaction('😮')">😮</span></div>
+    <div id="msgEditBtn" class="settings-row" onclick="editSelectedMsg()"><span>Изменить сообщение</span><span style="color:#6ab2f2">›</span></div>
+    <div id="msgDelBtn" class="settings-row" onclick="deleteSelectedMsg()" style="border:none"><span style="color:#ff595a;font-weight:bold">Удалить сообщение</span></div>
+  </div>
+</div>
+<div id="call-screen" style="position:fixed;inset:0;background:#0e1621;z-index:120;display:none;flex-direction:column;align-items:center;justify-content:space-between;padding:50px 20px;text-align:center">
+  <video id="remoteVideo" autoplay playsinline style="display:none;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;background:#000"></video>
+  <video id="localVideo" autoplay muted playsinline style="display:none;position:absolute;top:20px;right:20px;width:105px;height:150px;object-fit:cover;border-radius:12px;border:2px solid #5288c1;z-index:3;background:#17212b"></video>
+  <div style="z-index:2;text-shadow:0 2px 8px rgba(0,0,0,0.8)"><div class="avatar" id="callAvatar" style="width:86px;height:86px;font-size:34px;margin:0 auto 14px;background:#5288c1">В</div><div id="callPeerName" style="font-size:24px;font-weight:bold">Друг</div><div id="callStatus" style="font-size:15px;color:#6ab2f2;margin-top:6px">Вызов...</div></div>
+  <audio id="remoteAudio" autoplay></audio>
+  <div style="display:flex;gap:30px;z-index:2"><button id="acceptCallBtn" onclick="acceptCall()" style="display:none;width:64px;height:64px;border-radius:50%;background:#4cd964;color:#fff;border:none;font-size:26px;cursor:pointer">📞</button><button onclick="endCall(true)" style="width:64px;height:64px;border-radius:50%;background:#ff595a;color:#fff;border:none;font-size:26px;cursor:pointer">✕</button></div>
+</div>
+<div id="bottom-nav">
+  <button class="nav-btn" onclick="switchTab('calls',this)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>Звонки</button>
+  <button class="nav-btn active" onclick="switchTab('chats',this)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Чаты</button>
+  <button class="nav-btn" onclick="switchTab('settings',this)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Настройки</button>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>
+
+==================== server.py ====================
+import json, os, random, uuid
+from datetime import datetime
+from aiohttp import web
+
+active_connections = {}
+pending_codes = {}
+HISTORY_FILE = "history.json"
+USERS_FILE = "users.json"
+
+def load_json(path, default):
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except:
+            return default
+    return default
+
+def save_json(path, data):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+message_history = load_json(HISTORY_FILE, [])
+users_db = load_json(USERS_FILE, {})
+
+def get_online_sids():
+    return {info["sid"] for info in active_connections.values() if info.get("sid")}
+
+def get_online_phones():
+    return {info["phone"] for info in active_connections.values() if info.get("phone")}
+
+async def broadcast(data: dict):
+    text = json.dumps(data, ensure_ascii=False)
+    for ws in list(active_connections.keys()):
+        try:
+            await ws.send_str(text)
+        except:
+            active_connections.pop(ws, None)
+
+async def send_to_phones(phones: set, data: dict):
+    text = json.dumps(data, ensure_ascii=False)
+    for ws, info in list(active_connections.items()):
+        if info.get("phone") in phones:
+            try:
+                await ws.send_str(text)
+            except:
+                active_connections.pop(ws, None)
+
+async def broadcast_presence():
+    await broadcast({"type": "presence", "online_sids": list(get_online_sids()), "online_phones": list(get_online_phones())})
+
+async def index(request):
+    with open("index.html", "r", encoding="utf-8") as f:
+        return web.Response(text=f.read(), content_type="text/html")
+async def send_code(request):
+    data = await request.json()
+    phone = data.get("phone", "").strip()
+    if len(phone) < 5:
+        return web.json_response({"ok": False, "error": "Введите корректный номер"})
+    code = str(random.randint(10000, 99999))
+    pending_codes[phone] = code
+    print(f"\n[ВАСЯ SMS] Код для {phone}: {code}\n")
+    return web.json_response({"ok": True})
+
+async def verify_code(request):
+    data = await request.json()
+    phone, code, device = data.get("phone", "").strip(), data.get("code", "").strip(), data.get("device", "Устройство")
+    if pending_codes.get(phone) == code:
+        del pending_codes[phone]
+        user = users_db.get(phone)
+        now, sid = datetime.now().strftime("%d.%m %H:%M"), str(uuid.uuid4())[:8]
+        if user:
+            user.setdefault("sessions", []).append({"id": sid, "device": device, "time": now, "last_seen": now})
+            save_json(USERS_FILE, users_db)
+            return web.json_response({"ok": True, "is_new": False, "name": user["name"], "username": user.get("username", ""), "avatar": user.get("avatar", ""), "session_id": sid})
+        return web.json_response({"ok": True, "is_new": True})
+    return web.json_response({"ok": False, "error": "Неверный код подтверждения"})
+
+async def register_user(request):
+    data = await request.json()
+    phone = data.get("phone", "").strip()
+    name = data.get("name", "").strip() or ("Пользователь " + phone[-4:])
+    uname = data.get("username", "").strip().lstrip("@").lower() or ("user" + str(random.randint(1000, 9999)))
+    device, now, sid = data.get("device", "Устройство"), datetime.now().strftime("%d.%m %H:%M"), str(uuid.uuid4())[:8]
+    users_db[phone] = {"name": name, "username": uname, "avatar": "", "sessions": [{"id": sid, "device": device, "time": now, "last_seen": now}]}
+    save_json(USERS_FILE, users_db)
+    return web.json_response({"ok": True, "name": name, "username": uname, "avatar": "", "session_id": sid})
+
+async def update_user(request):
+    data = await request.json()
+    phone = data.get("phone", "").strip()
+    if phone in users_db:
+        if data.get("name"): users_db[phone]["name"] = data["name"].strip()
+        if "username" in data: users_db[phone]["username"] = data["username"].strip().lstrip("@").lower()
+        if "avatar" in data: users_db[phone]["avatar"] = data["avatar"]
+        save_json(USERS_FILE, users_db)
+        await broadcast({"type": "user_updated", "phone": phone, "name": users_db[phone]["name"], "username": users_db[phone].get("username", ""), "avatar": users_db[phone].get("avatar", "")})
+    return web.json_response({"ok": True})
+
+async def get_profile(request):
+    phone, sid = request.query.get("phone", "").strip(), request.query.get("sid", "").strip()
+    user = users_db.get(phone)
+    if user:
+        sessions = user.get("sessions", [])
+        if sid and not any(s.get("id") == sid for s in sessions):
+            return web.json_response({"ok": False, "kicked": True})
+        online_sids = get_online_sids()
+        enriched = [dict(s, online=(s.get("id") in online_sids)) for s in sessions]
+        return web.json_response({"ok": True, "name": user["name"], "username": user.get("username", ""), "avatar": user.get("avatar", ""), "sessions": enriched})
+    return web.json_response({"ok": False})
+
+async def search_user(request):
+    q, mode = request.query.get("q", "").strip().lstrip("@").lower(), request.query.get("mode", "phone")
+    if mode == "all":
+        return web.json_response({"ok": True, "users": [{"phone": p, "name": u["name"], "username": u.get("username", ""), "avatar": u.get("avatar", "")} for p, u in users_db.items()]})
+    for p, u in users_db.items():
+        if (mode == "phone" and p == q) or (mode == "username" and u.get("username", "").lower() == q):
+            return web.json_response({"ok": True, "user": {"phone": p, "name": u["name"], "username": u.get("username", ""), "avatar": u.get("avatar", "")}})
+    return web.json_response({"ok": False, "error": "Пользователь не найден в Васе"})
+
+async def kill_session(request):
+    data = await request.json()
+    phone, target_sid = data.get("phone", "").strip(), data.get("target_sid", "").strip()
+    user = users_db.get(phone)
+    if user:
+        user["sessions"] = [s for s in user.get("sessions", []) if s.get("id") != target_sid]
+        save_json(USERS_FILE, users_db)
+        await broadcast({"type": "kick", "phone": phone, "sid": target_sid})
+    return web.json_response({"ok": True})
+async def websocket_handler(request):
+    ws = web.WebSocketResponse(max_msg_size=50*1024*1024)
+    await ws.prepare(request)
+    active_connections[ws] = {"phone": "", "sid": ""}
+    try:
+        async for msg in ws:
+            if msg.type == web.WSMsgType.TEXT:
+                data = json.loads(msg.data)
+                t = data.get("type", "msg")
+                if t == "auth":
+                    phone, sid = data.get("phone", ""), data.get("sid", "")
+                    active_connections[ws] = {"phone": phone, "sid": sid}
+                    all_u = {p: {"name": u["name"], "username": u.get("username", ""), "avatar": u.get("avatar", "")} for p, u in users_db.items()}
+                    await ws.send_str(json.dumps({"type": "users_sync", "users": all_u}, ensure_ascii=False))
+                    for m in message_history:
+                        to_p = m.get("to", "global")
+                        if to_p == "global" or m.get("phone") == phone or to_p == phone:
+                            await ws.send_str(json.dumps(m, ensure_ascii=False))
+                    await broadcast_presence()
+                elif t == "edit":
+                    mid, new_text = data.get("id"), data.get("text", "").strip()
+                    for m in message_history:
+                        if m.get("id") == mid and m.get("phone") == data.get("phone"):
+                            m["text"], m["edited"] = new_text, True
+                            save_json(HISTORY_FILE, message_history)
+                            if m.get("to", "global") == "global": await broadcast(data)
+                            else: await send_to_phones({m.get("phone"), m.get("to")}, data)
+                            break
+                elif t == "delete":
+                    mid = data.get("id")
+                    for idx, m in enumerate(message_history):
+                        if m.get("id") == mid and m.get("phone") == data.get("phone"):
+                            removed = message_history.pop(idx)
+                            save_json(HISTORY_FILE, message_history)
+                            if removed.get("to", "global") == "global": await broadcast(data)
+                            else: await send_to_phones({removed.get("phone"), removed.get("to")}, data)
+                            break
+                elif t == "react":
+                    mid, emoji, r_phone = data.get("id"), data.get("emoji"), data.get("phone")
+                    for m in message_history:
+                        if m.get("id") == mid:
+                            reacts = m.setdefault("reactions", {})
+                            users_list = reacts.setdefault(emoji, [])
+                            if r_phone in users_list: users_list.remove(r_phone)
+                            else: users_list.append(r_phone)
+                            if not users_list: del reacts[emoji]
+                            save_json(HISTORY_FILE, message_history)
+                            payload = {"type": "react_update", "id": mid, "reactions": reacts}
+                            if m.get("to", "global") == "global": await broadcast(payload)
+                            else: await send_to_phones({m.get("phone"), m.get("to")}, payload)
+                            break
+                elif t in ("call_offer", "call_answer", "call_ice", "call_end"):
+                    target = data.get("to")
+                    if target:
+                        await send_to_phones({target}, data)
+                elif t == "clear":
+                    chat_id, sender_p = data.get("chat", "global"), data.get("phone", "")
+                    if chat_id == "global":
+                        message_history[:] = [m for m in message_history if m.get("to", "global") != "global"]
+                        save_json(HISTORY_FILE, message_history)
+                        await broadcast({"type": "clear", "chat": "global"})
+                    else:
+                        pair = {sender_p, chat_id}
+                        message_history[:] = [m for m in message_history if not (m.get("to") in pair and m.get("phone") in pair)]
+                        save_json(HISTORY_FILE, message_history)
+                        await send_to_phones(pair, {"type": "clear", "chat": chat_id, "by": sender_p})
+                else:
+                    data.setdefault("id", str(uuid.uuid4())[:10])
+                    data.setdefault("to", "global")
+                    data.setdefault("reactions", {})
+                    message_history.append(data)
+                    message_history[:] = message_history[-300:]
+                    save_json(HISTORY_FILE, message_history)
+                    if data["to"] == "global": await broadcast(data)
+                    else: await send_to_phones({data.get("phone"), data["to"]}, data)
+    finally:
+        info = active_connections.pop(ws, {})
+        phone, sid = info.get("phone"), info.get("sid")
+        if phone and sid and phone in users_db:
+            now = datetime.now().strftime("%d.%m %H:%M")
+            for s in users_db[phone].get("sessions", []):
+                if s.get("id") == sid: s["last_seen"] = now
+            save_json(USERS_FILE, users_db)
+        await broadcast_presence()
+    return ws
+
+app = web.Application()
+app.router.add_get("/", index)
+app.router.add_get("/app.js", lambda r: web.FileResponse("app.js"))
+app.router.add_post("/api/send_code", send_code)
+app.router.add_post("/api/verify_code", verify_code)
+app.router.add_post("/api/register", register_user)
+app.router.add_post("/api/update_user", update_user)
+app.router.add_get("/api/profile", get_profile)
+app.router.add_get("/api/search", search_user)
+app.router.add_post("/api/kill_session", kill_session)
+app.router.add_get("/ws", websocket_handler)
+
+if __name__ == "__main__":
+    web.run_app(app, host="0.0.0.0", port=8000)

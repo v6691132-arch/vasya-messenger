@@ -465,7 +465,27 @@ body.selecting-mode .msg-check { display: flex; }
   <div class="settings-card">
     <div class="settings-row" onclick="editName()"><span>Изменить имя</span><span style="color:#6ab2f2">›</span></div>
     <div class="settings-row" onclick="editUsername()"><span>Username</span><span style="color:#6ab2f2" id="profileUname">указать ›</span></div>
-    <div class="settings-row" onclick="openSessionsView()"><span>Активные сеансы</span><span style="color:#6ab2f2" id="sessionsBadge">›</span></div>
+    
+<div style="background:#17212b;border-radius:16px;padding:6px 16px;margin:14px 0;border:1px solid rgba(255,255,255,0.06);">
+  <div style="font-size:13px;font-weight:700;color:#3390ec;padding:8px 0 4px;">Уведомления</div>
+  <label style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid #0e1621;cursor:pointer;">
+    <span style="font-size:15px;color:#fff;">Показывать уведомления</span>
+    <input type="checkbox" id="setNotifEnabled" onchange="saveNotifSettings()" style="width:20px;height:20px;accent-color:#3390ec;">
+  </label>
+  <label style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid #0e1621;cursor:pointer;">
+    <span style="font-size:15px;color:#fff;">Звук сообщений</span>
+    <input type="checkbox" id="setNotifSound" onchange="saveNotifSettings()" style="width:20px;height:20px;accent-color:#3390ec;">
+  </label>
+  <label style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid #0e1621;cursor:pointer;">
+    <span style="font-size:15px;color:#fff;">Вибрация</span>
+    <input type="checkbox" id="setNotifVibro" onchange="saveNotifSettings()" style="width:20px;height:20px;accent-color:#3390ec;">
+  </label>
+  <label style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;cursor:pointer;">
+    <span style="font-size:15px;color:#fff;">Текст сообщения в уведомлении</span>
+    <input type="checkbox" id="setNotifPreview" onchange="saveNotifSettings()" style="width:20px;height:20px;accent-color:#3390ec;">
+  </label>
+</div>
+<div class="settings-row" data-anchor="1" onclick="openSessionsView()"><span>Активные сеансы</span><span style="color:#6ab2f2" id="sessionsBadge">›</span></div>
     <div class="settings-row" onclick="clearChat()"><span>Очистить чат</span><span style="color:#ff595a;font-size:13px">Очистить</span></div>
     <div class="settings-row" onclick="logout()" style="border:none"><span style="color:#ff595a;font-weight:bold">Выйти</span></div>
   </div>
@@ -552,5 +572,6 @@ body.selecting-mode .msg-check { display: flex; }
     </div>
   </div>
 </div>
+<input type="file" id="attachMediaInput" accept="image/*,video/*" style="display:none" onchange="handleAttachFile(this)">
 </body>
 </html>

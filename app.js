@@ -401,7 +401,7 @@ setInterval(() => {
     else if (document.getElementById("tab-settings")?.classList.contains("active")) leftT.innerText = "Настройки";
     else leftT.innerText = "Вася";
   }
-}, 100);
+}, 700);
 
 
 function copyTextToClipboard(txt) {
@@ -908,3 +908,84 @@ renderMessages = function() {
   });
   box.scrollTop = box.scrollHeight;
 };
+
+
+// === Настройки уведомлений, нативные пуши Android и рабочая скрепка ===
+var notifCfg = JSON.parse(localStorage.getItem("vasya_notif_cfg") || '{"enabled":true,"sound":true,"vibro":true,"preview":true}');
+
+function initNotifSettingsUI() {
+  const e1 = document.getElementById("setNotifEnabled");
+  const e2 = document.getElementById("setNotifSound");
+  const e3 = document.getElementById("setNotifVibro");
+  const e4 = document.getElementById("setNotifPreview");
+  if (e1) e1.checked = notifCfg.enabled;
+  if (e2) e2.checked = notifCfg.sound;
+  if (e3) e3.checked = notifCfg.vibro;
+  if (e4) e4.checked = notifCfg.preview;
+}
+function saveNotifSettings() {
+  notifCfg.enabled = !!document.getElementById("setNotifEnabled")?.checked;
+  notifCfg.sound = !!document.getElementById("setNotifSound")?.checked;
+  notifCfg.vibro = !!document.getElementById("setNotifVibro")?.checked;
+  notifCfg.preview = !!document.getElementById("setNotifPreview")?.checked;
+  localStorage.setItem("vasya_notif_cfg", JSON.stringify(notifCfg));
+  if (typeof showTgToast === "function") showTgToast("Настройки уведомлений сохранены");
+}
+setTimeout(initNotifSettingsUI, 400);
+
+// Переопределяем показ входящих уведомлений с учётом настроек и нативного AndroidBridge
+showIncomingNotification = function(senderName, textBody, senderPhone) {
+  if (!notifCfg.enabled) return;
+  if (notifCfg.sound && typeof playNotifyBeep === "function") playNotifyBeep();
+  if (notifCfg.vibro && navigator.vibrate) navigator.vibrate([120, 60, 120]);
+  const finalBody = notifCfg.preview ? textBody : "Новое сообщение";
+
+  if (window.AndroidBridge && typeof window.AndroidBridge.sendNotification === "function") {
+    window.AndroidBridge.sendNotification(senderName || "Вася", finalBody, notifCfg.sound, notifCfg.vibro);
+  } else if ("Notification" in window && Notification.permission === "granted") {
+    const n = new Notification(senderName || "Вася", { body: finalBody, tag: "vasya-" + senderPhone });
+    n.onclick = () => { window.focus(); openChatRoom(senderPhone, senderName); n.close(); };
+  }
+};
+
+// Рабочая кнопка скрепки (выбор фото и видео в браузере и APK)
+(function bindAttachButton() {
+  const btns = document.querySelectorAll("#input-area button");
+  btns.forEach(b => {
+    if (b.id !== "micBtn" && b.id !== "sendBtn") {
+      b.onclick = e => {
+        e.preventDefault();
+        const inp = document.getElementById("attachMediaInput");
+        if (inp) { inp.value = ""; inp.click(); }
+      };
+    }
+  });
+})();
+
+function handleAttachFile(inp) {
+  const file = inp.files && inp.files[0];
+  if (!file) return;
+  if (file.size > 18 * 1024 * 1024) {
+    if (typeof showTgToast === "function") showTgToast("Файл слишком большой (макс. 18 МБ)");
+    return;
+  }
+  const isVid = file.type.startsWith("video/");
+  const reader = new FileReader();
+  reader.onload = ev => {
+    const payload = {
+      user: username,
+      phone: userPhone,
+      to: currentChat,
+      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    };
+    if (isVid) payload.video = ev.target.result;
+    else payload.img = ev.target.result;
+    if (typeof replyToMsg !== "undefined" && replyToMsg) {
+      payload.reply = { id: replyToMsg.id, author: replyToMsg.author, text: replyToMsg.text };
+      if (typeof cancelReply === "function") cancelReply();
+    }
+    ws.send(JSON.stringify(payload));
+    if (typeof showTgToast === "function") showTgToast(isVid ? "Видео отправлено" : "Фото отправлено");
+  };
+  reader.readAsDataURL(file);
+}
