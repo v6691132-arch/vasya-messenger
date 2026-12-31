@@ -35,7 +35,14 @@ public class MainActivity extends Activity {
         webView.evaluateJavascript(
             "(function(){if(document.getElementById('user-profile-modal').style.display==='flex'){closeUserProfile();return '1';}" +
             "if(document.getElementById('chat-room').classList.contains('open')){closeChatRoom();return '1';}return '0';})()",
-            val -> { if (!"\"1\"".equals(val)) super.onBackPressed(); }
+            new ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String val) {
+                    if (!"\"1\"".equals(val)) {
+                        MainActivity.super.onBackPressed();
+                    }
+                }
+            }
         );
     }
 }
