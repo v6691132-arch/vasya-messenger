@@ -568,7 +568,6 @@ body, #chat-room, #messages { background-color: var(--bg-main) !important; }
 <input type="file" id="attachMediaInput" accept="image/*,video/*" style="display:none" onchange="handleAttachFile(this)">
 
 <div id="chat-settings-view" style="display:none;position:fixed;inset:0;width:100vw;height:100dvh;background:var(--bg-main,#0e1621);z-index:118;flex-direction:column;overflow-y:auto;">
-  <!-- Верхняя панель -->
   <div style="position:sticky;top:0;z-index:10;display:flex;align-items:center;justify-content:space-between;padding:8px 12px;min-height:54px;background:rgba(23,33,43,0.85);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-bottom:1px solid rgba(255,255,255,0.08);">
     <button onclick="closeChatSettings()" style="display:flex;align-items:center;gap:5px;background:rgba(255,255,255,0.09);border:1px solid rgba(255,255,255,0.11);border-radius:999px;color:var(--accent,#3390ec);font-size:15px;font-weight:500;padding:6px 12px;cursor:pointer;">
       <svg width="10" height="17" viewBox="0 0 12 20" fill="none"><path d="M10 2L2 10L10 18" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -577,15 +576,11 @@ body, #chat-room, #messages { background-color: var(--bg-main) !important; }
     <div style="font-size:16px;font-weight:700;color:#fff;">Настройки чатов</div>
     <div style="width:74px;"></div>
   </div>
-
   <div style="padding:14px 16px 34px;display:flex;flex-direction:column;gap:16px;">
-    <!-- Предпросмотр сообщений -->
-    <div id="previewChatBox" style="background:var(--bg-main,#0e1621);border:1px solid rgba(255,255,255,0.1);border-radius:18px;padding:14px;display:flex;flex-direction:column;gap:8px;">
+    <div style="background:var(--bg-main,#0e1621);border:1px solid rgba(255,255,255,0.1);border-radius:18px;padding:14px;display:flex;flex-direction:column;gap:8px;">
       <div class="msg" style="align-self:flex-start;max-width:80%;margin:0;">Привет! Как тебе новый размер шрифта? 👋</div>
       <div class="msg mine" style="align-self:flex-end;max-width:80%;margin:0;">Выглядит супер, прямо как в Telegram! 🔥</div>
     </div>
-
-    <!-- Блок 1: Размер текста сообщений -->
     <div style="background:var(--bg-card,#17212b);border-radius:16px;padding:14px 16px;border:1px solid rgba(255,255,255,0.06);">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
         <span style="font-size:13px;font-weight:700;color:var(--accent,#3390ec);">Размер текста сообщений</span>
@@ -597,8 +592,6 @@ body, #chat-room, #messages { background-color: var(--bg-main) !important; }
         <span style="font-size:20px;color:#fff;font-weight:bold;">A</span>
       </div>
     </div>
-
-    <!-- Блок 2: Оформление (Тема и акцентный цвет) -->
     <div style="background:var(--bg-card,#17212b);border-radius:16px;padding:14px 16px;border:1px solid rgba(255,255,255,0.06);">
       <div style="font-size:13px;font-weight:700;color:var(--accent,#3390ec);margin-bottom:10px;">Оформление чата</div>
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:14px;">
@@ -614,8 +607,6 @@ body, #chat-room, #messages { background-color: var(--bg-main) !important; }
         <div onclick="setChatAccent('#9b59b6','#5e3370')" style="width:34px;height:34px;border-radius:50%;background:#9b59b6;cursor:pointer;border:2px solid rgba(255,255,255,0.3);"></div>
       </div>
     </div>
-
-    <!-- Блок 3: Настройки уведомлений (внутри настроек чатов) -->
     <div style="background:var(--bg-card,#17212b);border-radius:16px;padding:6px 16px;border:1px solid rgba(255,255,255,0.06);">
       <div style="font-size:13px;font-weight:700;color:var(--accent,#3390ec);padding:8px 0 4px;">Уведомления и звуки</div>
       <label style="display:flex;align-items:center;justify-content:space-between;padding:11px 0;border-bottom:1px solid rgba(255,255,255,0.06);cursor:pointer;">
