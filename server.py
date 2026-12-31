@@ -213,7 +213,20 @@ async def websocket_handler(request):
         await broadcast_presence()
     return ws
 
-app = web.Application()
+
+@web.middleware
+async def cors_mw(request, handler):
+    if request.method == "OPTIONS":
+        return web.Response(headers={
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "*"
+        })
+    resp = await handler(request)
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    return resp
+
+app = web.Application(middlewares=[cors_mw], )
 app.router.add_get("/", index)
 app.router.add_get("/app.js", lambda r: web.FileResponse("app.js"))
 app.router.add_get("/manifest.json", lambda r: web.FileResponse("manifest.json"))
