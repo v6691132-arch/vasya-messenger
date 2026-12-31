@@ -1003,3 +1003,66 @@ function handleAttachFile(inp) {
   };
   reader.readAsDataURL(file);
 }
+
+
+// === Настройки чатов: размер шрифта, тема и уведомления ===
+var chatStyleCfg = JSON.parse(localStorage.getItem("vasya_chat_style") || '{"fontSize":15,"theme":"classic","accent":"#3390ec","mine":"#2b5278"}');
+
+function applyChatAppearance() {
+  const root = document.documentElement.style;
+  root.setProperty("--msg-font-size", (chatStyleCfg.fontSize || 15) + "px");
+  root.setProperty("--accent", chatStyleCfg.accent || "#3390ec");
+  root.setProperty("--msg-mine", chatStyleCfg.mine || "#2b5278");
+
+  if (chatStyleCfg.theme === "oled") {
+    root.setProperty("--bg-main", "#000000");
+    root.setProperty("--bg-card", "#121212");
+  } else if (chatStyleCfg.theme === "ocean") {
+    root.setProperty("--bg-main", "#0b192c");
+    root.setProperty("--bg-card", "#152842");
+  } else {
+    root.setProperty("--bg-main", "#0e1621");
+    root.setProperty("--bg-card", "#17212b");
+  }
+
+  const sl = document.getElementById("chatFontSlider");
+  const fv = document.getElementById("fontSizeVal");
+  if (sl) sl.value = chatStyleCfg.fontSize || 15;
+  if (fv) fv.innerText = (chatStyleCfg.fontSize || 15) + " px";
+
+  ["classic", "oled", "ocean"].forEach(t => {
+    const btn = document.getElementById("theme-" + t);
+    if (btn) btn.style.borderColor = (chatStyleCfg.theme === t) ? (chatStyleCfg.accent || "#3390ec") : "transparent";
+  });
+}
+
+function updateChatFontSize(val) {
+  chatStyleCfg.fontSize = parseInt(val, 10) || 15;
+  localStorage.setItem("vasya_chat_style", JSON.stringify(chatStyleCfg));
+  applyChatAppearance();
+}
+
+function setChatTheme(themeName) {
+  chatStyleCfg.theme = themeName;
+  localStorage.setItem("vasya_chat_style", JSON.stringify(chatStyleCfg));
+  applyChatAppearance();
+}
+
+function setChatAccent(accentHex, mineHex) {
+  chatStyleCfg.accent = accentHex;
+  chatStyleCfg.mine = mineHex;
+  localStorage.setItem("vasya_chat_style", JSON.stringify(chatStyleCfg));
+  applyChatAppearance();
+}
+
+function openChatSettings() {
+  applyChatAppearance();
+  if (typeof initNotifSettingsUI === "function") initNotifSettingsUI();
+  document.getElementById("chat-settings-view").style.display = "flex";
+}
+
+function closeChatSettings() {
+  document.getElementById("chat-settings-view").style.display = "none";
+}
+
+applyChatAppearance();
