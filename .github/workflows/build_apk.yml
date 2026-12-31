@@ -1,5 +1,7 @@
-name: Build Vasya APK
+name: Build Vasya APK & Release
 on: [push]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,7 +24,9 @@ jobs:
           $BUILD_TOOLS/zipalign -f 4 build/bin/unsigned.apk build/bin/aligned.apk
           keytool -genkeypair -v -keystore build/vasya.keystore -alias vasya -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=Vasya"
           $BUILD_TOOLS/apksigner sign --ks build/vasya.keystore --ks-pass pass:123456 --out Vasya.apk build/bin/aligned.apk
-      - uses: actions/upload-artifact@v4
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: Vasya-APK
-          path: Vasya.apk
+          tag_name: v1.0.${{ github.run_number }}
+          name: Вася v1.0.${{ github.run_number }}
+          files: Vasya.apk
